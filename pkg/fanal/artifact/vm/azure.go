@@ -107,7 +107,11 @@ func (a *Azure) Inspect(ctx context.Context) (artifact.Reference, error) {
 	}
 	defer func() {
 		if err := cleanup(); err != nil {
-			a.logger.Warn("Failed to revoke the snapshot SAS; it stays valid until it expires", log.Err(err))
+			if errors.Is(err, snapshot.ErrRevokeNotConfirmed) {
+				a.logger.Warn("Revocation of the snapshot SAS was accepted but not confirmed in time; it may stay valid until it expires", log.Err(err))
+			} else {
+				a.logger.Warn("Failed to revoke the snapshot SAS; it stays valid until it expires", log.Err(err))
+			}
 		}
 	}()
 
