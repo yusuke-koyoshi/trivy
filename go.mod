@@ -76,8 +76,8 @@ require (
 	github.com/masahiro331/go-ebs-file v0.0.0-20260422020928-9d24e29aac27
 	github.com/masahiro331/go-ext4-filesystem v0.0.0-20260423010602-fe51f5b5e52b
 	github.com/masahiro331/go-mvn-version v0.0.0-20260119054159-d21fcd2e7de1
-	github.com/masahiro331/go-vmdk-parser v0.0.0-20260423020818-08305fa668d2
-	github.com/masahiro331/go-xfs-filesystem v0.0.0-20260422061116-d21e5e4481bb
+	github.com/masahiro331/go-vmdk-parser v0.0.0-20261019230602-b5e948eded9e
+	github.com/masahiro331/go-xfs-filesystem v0.0.0-20261213015235-d48d0b257c96
 	github.com/mattn/go-shellwords v1.0.16
 	github.com/mitchellh/hashstructure/v2 v2.0.2
 	github.com/moby/buildkit v0.35.0
@@ -112,7 +112,7 @@ require (
 	github.com/tetratelabs/wazero v1.12.0
 	github.com/twitchtv/twirp v8.1.3+incompatible
 	github.com/xlab/treeprint v1.2.0
-	github.com/yusuke-koyoshi/go-azure-managed-disks-file v0.0.0-20261211154155-f92968cca016
+	github.com/yusuke-koyoshi/go-azure-managed-disks-file v0.0.0-20261214064911-aee2eb973c99
 	github.com/zclconf/go-cty v1.20.0
 	github.com/zclconf/go-cty-yaml v1.2.0
 	go.etcd.io/bbolt v1.5.0
@@ -496,12 +496,8 @@ tool (
 	sigs.k8s.io/kind
 )
 
-replace github.com/masahiro331/go-ext4-filesystem => github.com/masahiro331/go-ext4-filesystem v0.0.0-20261019231617-81cc551ef742
-
-replace github.com/masahiro331/go-xfs-filesystem => github.com/yusuke-koyoshi/go-xfs-filesystem v0.0.0-20261021083939-39885741281a
-
-replace github.com/masahiro331/go-vmdk-parser => github.com/masahiro331/go-vmdk-parser v0.0.0-20261019230602-b5e948eded9e
+replace github.com/masahiro331/go-ext4-filesystem => github.com/yusuke-koyoshi/go-ext4-filesystem v0.0.0-20261211104132-ce72b9ac00db
 
 replace github.com/masahiro331/go-disk => github.com/yusuke-koyoshi/go-disk v0.0.0-20261022183952-5ed7f84bec43
 
-replace github.com/masahiro331/go-ebs-file => github.com/yusuke-koyoshi/go-ebs-file v0.0.0-20261021114121-a9e6e603a3af
+replace github.com/masahiro331/go-ebs-file => github.com/yusuke-koyoshi/go-ebs-file v0.0.0-20261214060146-266aa568705a
