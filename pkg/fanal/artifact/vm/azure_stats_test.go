@@ -15,7 +15,6 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	azurediskfile "github.com/yusuke-koyoshi/go-azure-managed-disks-file"
 
 	"github.com/aquasecurity/trivy/pkg/log"
 )
@@ -112,7 +111,7 @@ func TestAzureAPIStats_Do(t *testing.T) {
 			defer server.Close()
 
 			var buf bytes.Buffer
-			stats := newAzureAPIStats(log.New(log.NewHandler(&buf, nil)))
+			stats := newAzureAPIStats(log.New(log.NewHandler(&buf, nil)), 0)
 			pl := runtime.NewPipeline("trivy-test", "v0", runtime.PipelineOptions{}, &policy.ClientOptions{
 				Retry: policy.RetryOptions{
 					MaxRetries:    2,
@@ -162,7 +161,8 @@ func TestAzureAPIStats_fetches(t *testing.T) {
 	}))
 	defer server.Close()
 
-	stats := newAzureAPIStats(log.New(log.NewHandler(&bytes.Buffer{}, nil)))
+	const block = 4096
+	stats := newAzureAPIStats(log.New(log.NewHandler(&bytes.Buffer{}, nil)), block)
 	pl := runtime.NewPipeline("trivy-test", "v0", runtime.PipelineOptions{}, &policy.ClientOptions{
 		Retry: policy.RetryOptions{
 			RetryDelay:    time.Nanosecond,
@@ -171,7 +171,6 @@ func TestAzureAPIStats_fetches(t *testing.T) {
 		PerRetryPolicies: []policy.Policy{stats},
 	})
 
-	block := azurediskfile.DefaultBlockSize
 	for _, start := range []int64{0, 0, block} {
 		req, err := runtime.NewRequest(t.Context(), http.MethodGet, server.URL+"/disk?sig=x")
 		require.NoError(t, err)
@@ -255,7 +254,7 @@ func TestAzureOperationName(t *testing.T) {
 
 func TestAzureAPIStats_logSummary(t *testing.T) {
 	var buf bytes.Buffer
-	stats := newAzureAPIStats(log.New(log.NewHandler(&buf, nil)))
+	stats := newAzureAPIStats(log.New(log.NewHandler(&buf, nil)), 0)
 	stats.record(opGetBlob, 1, false)
 	stats.record(opGetBlob, 1, true)
 	stats.record("GrantAccess", 1, false)

@@ -46,17 +46,18 @@ func newAzure(resourceID string, vm Storage, sasDuration time.Duration) (*Azure,
 	}
 
 	logger := log.WithPrefix("azure")
-	stats := newAzureAPIStats(logger)
+	open := azurediskfile.OpenOptions{
+		MaxConcurrentBlocks: maxConcurrentAzureBlocks,
+	}
+	stats := newAzureAPIStats(logger, open.BlockSize)
 	return &Azure{
 		Storage:    vm,
 		logger:     logger,
 		resourceID: resourceID,
 		cred:       cred,
 		options: snapshot.Options{
-			Duration: sasDuration,
-			Open: azurediskfile.OpenOptions{
-				MaxConcurrentBlocks: maxConcurrentAzureBlocks,
-			},
+			Duration:         sasDuration,
+			Open:             open,
 			PerRetryPolicies: []policy.Policy{stats},
 		},
 		stats: stats,

@@ -26,12 +26,18 @@ const (
 // It is passed as a per-retry policy, so it sees every attempt.
 type azureAPIStats struct {
 	*apiStats
+	blockSize int64
 }
 
-func newAzureAPIStats(logger *log.Logger) *azureAPIStats {
+// newAzureAPIStats takes the BlockSize given to the reader, which uses
+// azurediskfile.DefaultBlockSize when it is not positive.
+func newAzureAPIStats(logger *log.Logger, blockSize int64) *azureAPIStats {
 	s := newAPIStats(logger, "Azure", opGetBlob)
 	s.reportServerErrors = true
-	return &azureAPIStats{s}
+	if blockSize <= 0 {
+		blockSize = azurediskfile.DefaultBlockSize
+	}
+	return &azureAPIStats{apiStats: s, blockSize: blockSize}
 }
 
 func (s *azureAPIStats) Do(req *policy.Request) (*http.Response, error) {
@@ -58,7 +64,7 @@ func (s *azureAPIStats) Do(req *policy.Request) (*http.Response, error) {
 	// Only the last attempt of a call succeeds, so retries are not counted.
 	if op == opGetBlob && resp.StatusCode/100 == 2 {
 		if start, ok := rangeStart(req.Raw().Header.Get("Range")); ok {
-			s.recordFetch(start / azurediskfile.DefaultBlockSize)
+			s.recordFetch(start / s.blockSize)
 		}
 	}
 	return resp, err
