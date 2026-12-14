@@ -121,6 +121,44 @@ func getSnapshotBlock(t *testing.T, client *ebs.Client) error {
 	return err
 }
 
+func TestEBSAPIStats_fetches(t *testing.T) {
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			w.Header().Set("X-Amzn-ErrorType", "RequestThrottledException")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+	}))
+	defer server.Close()
+
+	stats := newEBSAPIStats(log.New(log.NewHandler(&bytes.Buffer{}, nil)))
+	client := ebs.New(ebs.Options{
+		Region:       "us-east-1",
+		BaseEndpoint: aws.String(server.URL),
+		Credentials:  aws.AnonymousCredentials{},
+		Retryer: retry.NewStandard(func(o *retry.StandardOptions) {
+			o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+			o.RateLimiter = ratelimit.None
+		}),
+		APIOptions: []func(*middleware.Stack) error{stats.apiOption},
+	})
+
+	for _, index := range []int32{0, 0, 1} {
+		out, err := client.GetSnapshotBlock(t.Context(), &ebs.GetSnapshotBlockInput{
+			SnapshotId: aws.String("snap-012345"),
+			BlockIndex: aws.Int32(index),
+			BlockToken: aws.String("token"),
+		})
+		require.NoError(t, err)
+		out.BlockData.Close()
+	}
+
+	assert.Equal(t, int64(4), stats.attempts[opGetSnapshotBlock], "the throttled attempt is retried")
+	assert.Equal(t, int64(3), stats.fetches)
+	assert.Equal(t, int64(2), stats.blocks.n)
+}
+
 func TestEBSAPIStats_record(t *testing.T) {
 	var buf bytes.Buffer
 	stats := newEBSAPIStats(log.New(log.NewHandler(&buf, nil)))
@@ -148,13 +186,15 @@ func TestEBSAPIStats_logSummary(t *testing.T) {
 		stats.record(opGetSnapshotBlock, 1, false)
 		stats.record(opGetSnapshotBlock, 1, true)
 		stats.record("ListSnapshotBlocks", 1, false)
+		stats.recordFetch(7)
+		stats.recordFetch(7)
 		buf.Reset()
 
 		stats.logSummary()
 
 		got := buf.String()
 		assert.Contains(t, got, "EBS API usage")
-		assert.Contains(t, got, "get_snapshot_block_attempts=2 get_snapshot_block_throttles=1 get_snapshot_block_max_attempts_per_second=2 list_snapshot_blocks_attempts=1 list_snapshot_blocks_throttles=0")
+		assert.Contains(t, got, "get_snapshot_block_attempts=2 get_snapshot_block_throttles=1 get_snapshot_block_max_attempts_per_second=2 list_snapshot_blocks_attempts=1 list_snapshot_blocks_throttles=0 get_snapshot_block_fetches=2 get_snapshot_block_distinct_blocks=1")
 	})
 
 	t.Run("without attempts", func(t *testing.T) {

@@ -32,6 +32,11 @@ type apiStats struct {
 	// of order, so a single running counter would undercount.
 	perSec    map[int64]int64
 	maxPerSec int64
+
+	// fetches excludes retries, so fetches minus distinct blocks is the number
+	// of blocks read again. Prefetched blocks are included.
+	fetches int64
+	blocks  blockSet
 }
 
 func newAPIStats(logger *log.Logger, service, rateOp string) *apiStats {
@@ -102,5 +107,41 @@ func (s *apiStats) logSummary() {
 			attrs = append(attrs, log.Int64(key+"_max_attempts_per_second", s.maxPerSec))
 		}
 	}
+	// Appended last, so that the keys already aggregated keep their place.
+	if s.fetches > 0 {
+		key := lo.SnakeCase(s.rateOp)
+		attrs = append(attrs,
+			log.Int64(key+"_fetches", s.fetches),
+			log.Int64(key+"_distinct_blocks", s.blocks.n),
+		)
+	}
 	s.logger.Info(s.service+" API usage", attrs...)
+}
+
+func (s *apiStats) recordFetch(block int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fetches++
+	s.blocks.add(block)
+}
+
+// blockSet is a bitmap, which takes 256 KiB for the 2 Mi blocks of a 1 TiB
+// EBS volume.
+type blockSet struct {
+	words []uint64
+	n     int64
+}
+
+func (b *blockSet) add(block int64) {
+	if block < 0 {
+		return
+	}
+	w, bit := block/64, uint64(1)<<(block%64)
+	if w >= int64(len(b.words)) {
+		b.words = append(b.words, make([]uint64, w+1-int64(len(b.words)))...)
+	}
+	if b.words[w]&bit == 0 {
+		b.words[w] |= bit
+		b.n++
+	}
 }
