@@ -108,7 +108,8 @@ func (s *apiStats) logSummary() {
 		}
 	}
 	// Appended last, so that the keys already aggregated keep their place.
-	if s.fetches > 0 {
+	// Logged even at zero, so that a read path left uncounted shows up.
+	if s.attempts[s.rateOp] > 0 {
 		key := lo.SnakeCase(s.rateOp)
 		attrs = append(attrs,
 			log.Int64(key+"_fetches", s.fetches),
