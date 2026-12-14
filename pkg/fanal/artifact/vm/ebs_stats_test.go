@@ -2,8 +2,13 @@ package vm
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +19,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/ebs"
 	"github.com/aws/smithy-go/middleware"
+	lru "github.com/hashicorp/golang-lru/v2"
+	ebsfile "github.com/masahiro331/go-ebs-file"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -159,6 +166,59 @@ func TestEBSAPIStats_fetches(t *testing.T) {
 	assert.Equal(t, int64(2), stats.blocks.n)
 }
 
+func TestEBSAPIStats_fetchesThroughReader(t *testing.T) {
+	const block = 4096
+	disk := testDisk(2 * block)
+	var blockGets atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/blocks") {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"BlockSize":%d,"VolumeSize":1,"Blocks":[{"BlockIndex":0,"BlockToken":"t0"},{"BlockIndex":1,"BlockToken":"t1"}]}`, block)
+			return
+		}
+		if blockGets.Add(1) == 1 {
+			w.Header().Set("X-Amzn-ErrorType", "RequestThrottledException")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		index, err := strconv.Atoi(path.Base(r.URL.Path))
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		body := disk[index*block : (index+1)*block]
+		sum := sha256.Sum256(body)
+		w.Header().Set("x-amz-Checksum", base64.StdEncoding.EncodeToString(sum[:]))
+		w.Header().Set("x-amz-Checksum-Algorithm", "SHA256")
+		w.Header().Set("x-amz-Data-Length", strconv.Itoa(len(body)))
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+
+	var buf bytes.Buffer
+	stats := newEBSAPIStats(log.New(log.NewHandler(&buf, nil)))
+	client := ebs.New(ebs.Options{
+		Region:       "us-east-1",
+		BaseEndpoint: aws.String(server.URL),
+		Credentials:  aws.AnonymousCredentials{},
+		Retryer: retry.NewStandard(func(o *retry.StandardOptions) {
+			o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+			o.RateLimiter = ratelimit.None
+		}),
+		APIOptions: []func(*middleware.Stack) error{stats.apiOption},
+	})
+	cache, err := lru.New[string, []byte](1)
+	require.NoError(t, err)
+	r, err := ebsfile.OpenWithOptions("snap-012345", t.Context(), cache, ebsfile.EBS{Client: client}, ebsfile.OpenOptions{})
+	require.NoError(t, err)
+
+	readBlocks(t, r, disk, block)
+
+	assert.Equal(t, int64(4), stats.attempts[opGetSnapshotBlock], "the throttled attempt is retried")
+	stats.logSummary()
+	assert.Contains(t, buf.String(), "get_snapshot_block_fetches=3 get_snapshot_block_distinct_blocks=2")
+}
+
 func TestEBSAPIStats_record(t *testing.T) {
 	var buf bytes.Buffer
 	stats := newEBSAPIStats(log.New(log.NewHandler(&buf, nil)))
@@ -195,6 +255,16 @@ func TestEBSAPIStats_logSummary(t *testing.T) {
 		got := buf.String()
 		assert.Contains(t, got, "EBS API usage")
 		assert.Contains(t, got, "get_snapshot_block_attempts=2 get_snapshot_block_throttles=1 get_snapshot_block_max_attempts_per_second=2 list_snapshot_blocks_attempts=1 list_snapshot_blocks_throttles=0 get_snapshot_block_fetches=2 get_snapshot_block_distinct_blocks=1")
+	})
+
+	t.Run("attempts without fetches", func(t *testing.T) {
+		var buf bytes.Buffer
+		stats := newEBSAPIStats(log.New(log.NewHandler(&buf, nil)))
+		stats.record(opGetSnapshotBlock, 1, true)
+
+		stats.logSummary()
+
+		assert.Contains(t, buf.String(), "get_snapshot_block_max_attempts_per_second=1 get_snapshot_block_fetches=0 get_snapshot_block_distinct_blocks=0")
 	})
 
 	t.Run("without attempts", func(t *testing.T) {

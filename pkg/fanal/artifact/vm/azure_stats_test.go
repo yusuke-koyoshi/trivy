@@ -3,9 +3,13 @@ package vm
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
+	"encoding/base64"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,8 +17,10 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
+	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	azurediskfile "github.com/yusuke-koyoshi/go-azure-managed-disks-file"
 
 	"github.com/aquasecurity/trivy/pkg/log"
 )
@@ -150,39 +156,83 @@ func TestAzureAPIStats_Do(t *testing.T) {
 }
 
 func TestAzureAPIStats_fetches(t *testing.T) {
-	var requests atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if requests.Add(1) == 1 {
-			w.Header().Set("x-ms-error-code", "ServerBusy")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
+	const block = 4096
+	disk := testDisk(2 * block)
+	var rangeGets atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodHead:
+			w.Header().Set("Content-Length", strconv.Itoa(len(disk)))
+			w.Header().Set("x-ms-blob-type", "PageBlob")
+		case r.URL.Query().Get("comp") == "pagelist":
+			w.Header().Set("Content-Type", "application/xml")
+			fmt.Fprintf(w, `<?xml version="1.0" encoding="utf-8"?><PageList><PageRange><Start>0</Start><End>%d</End></PageRange></PageList>`, len(disk)-1)
+		default:
+			if rangeGets.Add(1) == 1 {
+				w.Header().Set("x-ms-error-code", "ServerBusy")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			spec := r.Header.Get("x-ms-range")
+			if spec == "" {
+				spec = r.Header.Get("Range")
+			}
+			var start, end int
+			_, err := fmt.Sscanf(spec, "bytes=%d-%d", &start, &end)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			body := disk[start : end+1]
+			sum := md5.Sum(body)
+			w.Header().Set("Content-MD5", base64.StdEncoding.EncodeToString(sum[:]))
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(disk)))
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(body)
 		}
-		w.WriteHeader(http.StatusPartialContent)
 	}))
 	defer server.Close()
 
-	const block = 4096
-	stats := newAzureAPIStats(log.New(log.NewHandler(&bytes.Buffer{}, nil)), block)
-	pl := runtime.NewPipeline("trivy-test", "v0", runtime.PipelineOptions{}, &policy.ClientOptions{
-		Retry: policy.RetryOptions{
-			RetryDelay:    time.Nanosecond,
-			MaxRetryDelay: time.Nanosecond,
-		},
-		PerRetryPolicies: []policy.Policy{stats},
+	var buf bytes.Buffer
+	stats := newAzureAPIStats(log.New(log.NewHandler(&buf, nil)), block)
+	api := azurediskfile.NewSASBlobAPI(server.URL+"/container/disk?sig=x",
+		azurediskfile.WithRetryOptions(policy.RetryOptions{RetryDelay: time.Nanosecond, MaxRetryDelay: time.Nanosecond}),
+		azurediskfile.WithPerRetryPolicies(stats),
+	)
+	cache, err := lru.New[string, []byte](1)
+	require.NoError(t, err)
+	r, err := azurediskfile.OpenWithOptions(t.Context(), api, cache, azurediskfile.OpenOptions{
+		BlockSize: block,
+		Format:    azurediskfile.FormatVHD,
 	})
+	require.NoError(t, err)
 
-	for _, start := range []int64{0, 0, block} {
-		req, err := runtime.NewRequest(t.Context(), http.MethodGet, server.URL+"/disk?sig=x")
-		require.NoError(t, err)
-		req.Raw().Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, start+block-1))
-		resp, err := pl.Do(req)
-		require.NoError(t, err)
-		resp.Body.Close()
-	}
+	readBlocks(t, r, disk, block)
 
 	assert.Equal(t, int64(4), stats.attempts[opGetBlob], "the throttled attempt is retried")
-	assert.Equal(t, int64(3), stats.fetches)
-	assert.Equal(t, int64(2), stats.blocks.n)
+	stats.logSummary()
+	assert.Contains(t, buf.String(), "get_blob_fetches=3 get_blob_distinct_blocks=2")
+}
+
+// readBlocks reads block 0 twice, then block 1, which evicts block 0 from a
+// cache of one block, and then block 0 again: 3 fetches of 2 blocks.
+func readBlocks(t *testing.T, r io.ReaderAt, disk []byte, block int64) {
+	t.Helper()
+	for _, index := range []int64{0, 0, 1, 0} {
+		got := make([]byte, block)
+		_, err := r.ReadAt(got, index*block)
+		require.NoError(t, err)
+		require.Equal(t, disk[index*block:(index+1)*block], got)
+	}
+}
+
+func testDisk(size int) []byte {
+	disk := make([]byte, size)
+	for i := range disk {
+		disk[i] = byte(i / 512)
+	}
+	return disk
 }
 
 func TestAzureOperationName(t *testing.T) {
@@ -265,5 +315,5 @@ func TestAzureAPIStats_logSummary(t *testing.T) {
 
 	got := buf.String()
 	assert.Contains(t, got, "Azure API usage")
-	assert.Contains(t, got, "get_blob_attempts=2 get_blob_throttles=1 get_blob_server_errors=0 get_blob_max_attempts_per_second=2 grant_access_attempts=1 grant_access_throttles=0 grant_access_server_errors=1")
+	assert.Contains(t, got, "get_blob_attempts=2 get_blob_throttles=1 get_blob_server_errors=0 get_blob_max_attempts_per_second=2 grant_access_attempts=1 grant_access_throttles=0 grant_access_server_errors=1 get_blob_fetches=0 get_blob_distinct_blocks=0")
 }
