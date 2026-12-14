@@ -63,11 +63,22 @@ func (s *azureAPIStats) Do(req *policy.Request) (*http.Response, error) {
 	}
 	// Only the last attempt of a call succeeds, so retries are not counted.
 	if op == opGetBlob && resp.StatusCode/100 == 2 {
-		if start, ok := rangeStart(req.Raw().Header.Get("Range")); ok {
+		if start, ok := rangeStart(blobRange(req.Raw().Header)); ok {
 			s.recordFetch(start / s.blockSize)
 		}
 	}
 	return resp, err
+}
+
+// blobRange matches the key of x-ms-range ignoring case, because azblob sets
+// it in lower case without canonicalizing it, so Header.Get does not find it.
+func blobRange(header http.Header) string {
+	for key, values := range header {
+		if strings.EqualFold(key, "x-ms-range") && len(values) > 0 {
+			return values[0]
+		}
+	}
+	return header.Get("Range")
 }
 
 func rangeStart(header string) (int64, bool) {
