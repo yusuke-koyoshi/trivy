@@ -56,6 +56,9 @@ const (
 	// checksums have room for the source, so the property refers to the hash by its value.
 	PropertySourcedDigest = "SourcedDigest"
 
+	// PropertyKernelActive ("true"/"false") marks the running kernel; set only on kernel packages.
+	PropertyKernelActive = "KernelActive"
+
 	// Red Hat packages only.
 	// A package can use multiple NVR + Arch content sets or fields.
 	PropertyContentSet = "ContentSet"

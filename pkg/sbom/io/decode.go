@@ -430,6 +430,10 @@ func fillPkgFieldsFromComponentProps(props []core.Property, pkg *ftypes.Package)
 			if class == ftypes.RepositoryClassOfficial || class == ftypes.RepositoryClassThirdParty {
 				pkg.Repository.Class = class
 			}
+		case core.PropertyKernelActive:
+			if b, err := strconv.ParseBool(prop.Value); err == nil {
+				pkg.KernelActive = &b
+			}
 		case core.PropertyLayerDigest:
 			pkg.Layer.Digest = prop.Value
 		case core.PropertyLayerDiffID:

@@ -63,6 +63,8 @@ message Package {
   BuildInfo build_info = 26;
   repeated string installed_files = 27;
   repeated PackageDigest digests = 28;
+  // tri-state running-kernel flag for kernel packages
+  optional bool kernel_active = 29;
 }
 
 // PackageRepository indicates where the package was distributed from.
