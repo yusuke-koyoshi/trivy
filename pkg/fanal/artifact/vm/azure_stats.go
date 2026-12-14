@@ -2,11 +2,13 @@ package vm
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
+	azurediskfile "github.com/yusuke-koyoshi/go-azure-managed-disks-file"
 
 	"github.com/aquasecurity/trivy/pkg/log"
 )
@@ -53,7 +55,23 @@ func (s *azureAPIStats) Do(req *policy.Request) (*http.Response, error) {
 	if !throttled && resp.StatusCode >= http.StatusInternalServerError {
 		s.recordServerError(op, attrs...)
 	}
+	// Only the last attempt of a call succeeds, so retries are not counted.
+	if op == opGetBlob && resp.StatusCode/100 == 2 {
+		if start, ok := rangeStart(req.Raw().Header.Get("Range")); ok {
+			s.recordFetch(start / azurediskfile.DefaultBlockSize)
+		}
+	}
 	return resp, err
+}
+
+func rangeStart(header string) (int64, bool) {
+	spec, ok := strings.CutPrefix(header, "bytes=")
+	if !ok {
+		return 0, false
+	}
+	start, _, _ := strings.Cut(spec, "-")
+	n, err := strconv.ParseInt(start, 10, 64)
+	return n, err == nil
 }
 
 // azureOperationName falls back to the method and query for the blob

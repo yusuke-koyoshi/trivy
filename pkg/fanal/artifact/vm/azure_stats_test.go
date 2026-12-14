@@ -3,6 +3,7 @@ package vm
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	azurediskfile "github.com/yusuke-koyoshi/go-azure-managed-disks-file"
 
 	"github.com/aquasecurity/trivy/pkg/log"
 )
@@ -146,6 +148,42 @@ func TestAzureAPIStats_Do(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAzureAPIStats_fetches(t *testing.T) {
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			w.Header().Set("x-ms-error-code", "ServerBusy")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusPartialContent)
+	}))
+	defer server.Close()
+
+	stats := newAzureAPIStats(log.New(log.NewHandler(&bytes.Buffer{}, nil)))
+	pl := runtime.NewPipeline("trivy-test", "v0", runtime.PipelineOptions{}, &policy.ClientOptions{
+		Retry: policy.RetryOptions{
+			RetryDelay:    time.Nanosecond,
+			MaxRetryDelay: time.Nanosecond,
+		},
+		PerRetryPolicies: []policy.Policy{stats},
+	})
+
+	block := azurediskfile.DefaultBlockSize
+	for _, start := range []int64{0, 0, block} {
+		req, err := runtime.NewRequest(t.Context(), http.MethodGet, server.URL+"/disk?sig=x")
+		require.NoError(t, err)
+		req.Raw().Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, start+block-1))
+		resp, err := pl.Do(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+	}
+
+	assert.Equal(t, int64(4), stats.attempts[opGetBlob], "the throttled attempt is retried")
+	assert.Equal(t, int64(3), stats.fetches)
+	assert.Equal(t, int64(2), stats.blocks.n)
 }
 
 func TestAzureOperationName(t *testing.T) {
