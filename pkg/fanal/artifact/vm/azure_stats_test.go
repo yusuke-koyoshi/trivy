@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 	azurediskfile "github.com/yusuke-koyoshi/go-azure-managed-disks-file"
 
+	"github.com/aquasecurity/trivy/pkg/fanal/vm/filesystem"
 	"github.com/aquasecurity/trivy/pkg/log"
 )
 
@@ -316,4 +317,59 @@ func TestAzureAPIStats_logSummary(t *testing.T) {
 	got := buf.String()
 	assert.Contains(t, got, "Azure API usage")
 	assert.Contains(t, got, "get_blob_attempts=2 get_blob_throttles=1 get_blob_server_errors=0 get_blob_max_attempts_per_second=2 grant_access_attempts=1 grant_access_throttles=0 grant_access_server_errors=1 get_blob_fetches=0 get_blob_distinct_blocks=0")
+}
+
+// TestAzureAPIStats_readKindsThroughWalker walks the test disks through
+// azurediskfile, as an Azure scan does.
+func TestAzureAPIStats_readKindsThroughWalker(t *testing.T) {
+	for _, fsType := range []string{"ext4", "xfs"} {
+		t.Run(fsType, func(t *testing.T) {
+			disk := loadPartitionedDisk(t, fsType)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodHead:
+					w.Header().Set("Content-Length", strconv.FormatInt(disk.size, 10))
+					w.Header().Set("x-ms-blob-type", "PageBlob")
+				case r.URL.Query().Get("comp") == "pagelist":
+					w.Header().Set("Content-Type", "application/xml")
+					fmt.Fprintf(w, `<?xml version="1.0" encoding="utf-8"?><PageList><PageRange><Start>0</Start><End>%d</End></PageRange></PageList>`, disk.size-1)
+				default:
+					var start, end int64
+					if _, err := fmt.Sscanf(r.Header.Get("x-ms-range"), "bytes=%d-%d", &start, &end); err != nil {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					body := make([]byte, end-start+1)
+					_, _ = disk.ReadAt(body, start)
+					sum := md5.Sum(body)
+					w.Header().Set("Content-MD5", base64.StdEncoding.EncodeToString(sum[:]))
+					w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, disk.size))
+					w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+					w.WriteHeader(http.StatusPartialContent)
+					_, _ = w.Write(body)
+				}
+			}))
+			defer server.Close()
+
+			var buf bytes.Buffer
+			stats := newAzureAPIStats(log.New(log.NewHandler(&buf, nil)), 0)
+			reads := filesystem.NewReadTracker()
+			stats.trackReads(reads)
+			api := azurediskfile.NewSASBlobAPI(server.URL+"/container/disk?sig=x",
+				azurediskfile.WithRetryOptions(policy.RetryOptions{RetryDelay: time.Nanosecond, MaxRetryDelay: time.Nanosecond}),
+				azurediskfile.WithPerRetryPolicies(stats),
+			)
+			cache, err := lru.New[string, []byte](storageAzureCacheSize)
+			require.NoError(t, err)
+			sr, err := azurediskfile.OpenWithOptions(t.Context(), api, cache, azurediskfile.OpenOptions{
+				MaxConcurrentBlocks: maxConcurrentAzureBlocks,
+				Format:              azurediskfile.FormatVHD,
+			})
+			require.NoError(t, err)
+
+			walkDisk(t, sr, reads)
+
+			assertReadKinds(t, stats.apiStats, &buf, "get_blob")
+		})
+	}
 }
