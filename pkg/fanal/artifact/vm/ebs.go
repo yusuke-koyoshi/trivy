@@ -14,6 +14,7 @@ import (
 	config "github.com/aquasecurity/trivy/pkg/config/aws"
 	"github.com/aquasecurity/trivy/pkg/fanal/artifact"
 	"github.com/aquasecurity/trivy/pkg/fanal/types"
+	"github.com/aquasecurity/trivy/pkg/fanal/vm/filesystem"
 	"github.com/aquasecurity/trivy/pkg/log"
 )
 
@@ -34,11 +35,14 @@ type EBS struct {
 	snapshotID string
 	ebs        ebsfile.EBSAPI
 	stats      *ebsAPIStats
+	reads      *filesystem.ReadTracker
 }
 
 func newEBS(snapshotID string, vm Storage, region, endpoint string) (*EBS, error) {
 	logger := log.WithPrefix("ebs")
 	stats := newEBSAPIStats(logger)
+	reads := filesystem.NewReadTracker()
+	stats.trackReads(reads)
 	options := append(config.MakeAWSOptions(region, endpoint),
 		awsconfig.WithAPIOptions([]func(*middleware.Stack) error{stats.apiOption}))
 
@@ -53,6 +57,7 @@ func newEBS(snapshotID string, vm Storage, region, endpoint string) (*EBS, error
 		snapshotID: snapshotID,
 		ebs:        ebs,
 		stats:      stats,
+		reads:      reads,
 	}, nil
 }
 
@@ -80,7 +85,7 @@ func (a *EBS) Inspect(ctx context.Context) (artifact.Reference, error) {
 		}, nil
 	}
 
-	blobInfo, err := a.Analyze(ctx, sr)
+	blobInfo, err := a.analyze(ctx, sr, 0, a.reads)
 	if err != nil {
 		return artifact.Reference{}, xerrors.Errorf("inspection error: %w", err)
 	}

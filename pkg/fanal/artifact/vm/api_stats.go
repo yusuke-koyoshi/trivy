@@ -7,6 +7,7 @@ import (
 
 	"github.com/samber/lo"
 
+	"github.com/aquasecurity/trivy/pkg/fanal/vm/filesystem"
 	"github.com/aquasecurity/trivy/pkg/log"
 )
 
@@ -33,21 +34,44 @@ type apiStats struct {
 	perSec    map[int64]int64
 	maxPerSec int64
 
-	// fetches excludes retries, so fetches minus distinct blocks is the number
-	// of blocks read again. Prefetched blocks are included.
+	// fetches excludes the SDK retries, but includes prefetches and the
+	// fetches the readers repeat after a broken body: go-ebs-file fetches the
+	// block again and azblob resumes the range. fetches minus distinct blocks,
+	// and the refetches, are the blocks read again for any of these reasons.
 	fetches int64
 	blocks  blockSet
+
+	reads         readKinds
+	kindFetches   map[filesystem.ReadKind]int64
+	kindRefetches map[filesystem.ReadKind]int64
+}
+
+type readKinds interface {
+	Kind() filesystem.ReadKind
+}
+
+var readKindOrder = []filesystem.ReadKind{
+	filesystem.ReadMetadata, filesystem.ReadBody, filesystem.ReadMixed, filesystem.ReadOther,
+}
+
+// trackReads leaves out a nil reads, which would not be nil in the interface.
+func (s *apiStats) trackReads(reads *filesystem.ReadTracker) {
+	if reads != nil {
+		s.reads = reads
+	}
 }
 
 func newAPIStats(logger *log.Logger, service, rateOp string) *apiStats {
 	return &apiStats{
-		logger:       logger,
-		service:      service,
-		rateOp:       rateOp,
-		attempts:     make(map[string]int64),
-		throttles:    make(map[string]int64),
-		serverErrors: make(map[string]int64),
-		perSec:       make(map[int64]int64),
+		logger:        logger,
+		service:       service,
+		rateOp:        rateOp,
+		attempts:      make(map[string]int64),
+		throttles:     make(map[string]int64),
+		serverErrors:  make(map[string]int64),
+		perSec:        make(map[int64]int64),
+		kindFetches:   make(map[filesystem.ReadKind]int64),
+		kindRefetches: make(map[filesystem.ReadKind]int64),
 	}
 }
 
@@ -115,15 +139,31 @@ func (s *apiStats) logSummary() {
 			log.Int64(key+"_fetches", s.fetches),
 			log.Int64(key+"_distinct_blocks", s.blocks.n),
 		)
+		if s.reads != nil {
+			for _, kind := range readKindOrder {
+				attrs = append(attrs, log.Int64(key+"_"+kind.String()+"_fetches", s.kindFetches[kind]))
+			}
+			for _, kind := range readKindOrder {
+				attrs = append(attrs, log.Int64(key+"_"+kind.String()+"_refetches", s.kindRefetches[kind]))
+			}
+		}
 	}
 	s.logger.Info(s.service+" API usage", attrs...)
 }
 
 func (s *apiStats) recordFetch(block int64) {
+	kind := filesystem.ReadOther
+	if s.reads != nil {
+		kind = s.reads.Kind()
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.fetches++
-	s.blocks.add(block)
+	s.kindFetches[kind]++
+	if !s.blocks.add(block) {
+		s.kindRefetches[kind]++
+	}
 }
 
 // blockSet is a bitmap, which takes 256 KiB for the 2 Mi blocks of a 1 TiB
@@ -133,16 +173,20 @@ type blockSet struct {
 	n     int64
 }
 
-func (b *blockSet) add(block int64) {
+// add reports whether block is new. A negative block is not added and is
+// reported as new, so that it is not taken for a refetch.
+func (b *blockSet) add(block int64) bool {
 	if block < 0 {
-		return
+		return true
 	}
 	w, bit := block/64, uint64(1)<<(block%64)
 	if w >= int64(len(b.words)) {
 		b.words = append(b.words, make([]uint64, w+1-int64(len(b.words)))...)
 	}
-	if b.words[w]&bit == 0 {
-		b.words[w] |= bit
-		b.n++
+	if b.words[w]&bit != 0 {
+		return false
 	}
+	b.words[w] |= bit
+	b.n++
+	return true
 }

@@ -13,5 +13,6 @@ func SetAzureClient(a *Azure, cred azcore.TokenCredential, transport policy.Tran
 	a.cred = cred
 	a.options.Transport = transport
 	a.stats = newAzureAPIStats(logger, a.options.Open.BlockSize)
+	a.stats.trackReads(a.reads)
 	a.options.PerRetryPolicies = []policy.Policy{a.stats}
 }
