@@ -334,8 +334,6 @@ func TestEBSAPIStats_withoutReads(t *testing.T) {
 	assert.Contains(t, buf.String(), "get_snapshot_block_fetches=1 get_snapshot_block_distinct_blocks=1\n")
 }
 
-// TestEBSAPIStats_readKindsThroughWalker walks the test disks through
-// ebsfile, as an EBS scan does.
 func TestEBSAPIStats_readKindsThroughWalker(t *testing.T) {
 	const blockSize = 512 << 10
 	for _, fsType := range []string{"ext4", "xfs"} {
@@ -443,7 +441,6 @@ func assertKindTotals(t *testing.T, stats *apiStats) {
 	assert.Equal(t, stats.fetches-stats.blocks.n, refetches)
 }
 
-// partitionOffset is where the filesystem starts, after an MBR.
 const partitionOffset = 1 << 20
 
 // partitionedDisk puts a filesystem of pkg/fanal/vm/filesystem/testdata in

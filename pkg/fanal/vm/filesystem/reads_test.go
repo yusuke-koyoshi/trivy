@@ -17,8 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// diskSize is the size generate.sh gives the images, which the filesystems
-// span, so the readers must not end before it.
 const diskSize = 8 << 30
 
 func TestReadTracker_Kind(t *testing.T) {
@@ -88,8 +86,6 @@ func TestReadTracker_WrapNil(t *testing.T) {
 	assert.Equal(t, fs.FS(fsys), tracker.Wrap(fsys))
 }
 
-// TestReadTracker_disk reads the disks as walker.VM does and checks the kind of
-// each read of the disk.
 func TestReadTracker_disk(t *testing.T) {
 	for _, fsType := range []string{"ext4", "xfs"} {
 		t.Run(fsType, func(t *testing.T) {

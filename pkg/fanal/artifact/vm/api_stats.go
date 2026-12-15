@@ -41,8 +41,6 @@ type apiStats struct {
 	fetches int64
 	blocks  blockSet
 
-	// reads tells what the filesystem was reading at each fetch. Without it,
-	// the fetches are not broken down.
 	reads         readKinds
 	kindFetches   map[filesystem.ReadKind]int64
 	kindRefetches map[filesystem.ReadKind]int64
@@ -52,12 +50,11 @@ type readKinds interface {
 	Kind() filesystem.ReadKind
 }
 
-// readKindOrder is the order of the keys in the summary.
 var readKindOrder = []filesystem.ReadKind{
 	filesystem.ReadMetadata, filesystem.ReadBody, filesystem.ReadMixed, filesystem.ReadOther,
 }
 
-// trackReads breaks the fetches down by reads, which may be nil.
+// trackReads leaves out a nil reads, which would not be nil in the interface.
 func (s *apiStats) trackReads(reads *filesystem.ReadTracker) {
 	if reads != nil {
 		s.reads = reads

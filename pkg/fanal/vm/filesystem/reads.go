@@ -116,7 +116,6 @@ func (f *trackedFS) Glob(pattern string) ([]string, error) {
 	return fs.Glob(f.fsys, pattern)
 }
 
-// wrapFile keeps io.ReaderAt and fs.ReadDirFile of file.
 func (t *ReadTracker) wrapFile(file fs.File) fs.File {
 	tf := &trackedFile{file: file, t: t}
 	_, readerAt := file.(io.ReaderAt)

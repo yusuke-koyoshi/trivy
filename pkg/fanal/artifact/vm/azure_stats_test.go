@@ -319,8 +319,6 @@ func TestAzureAPIStats_logSummary(t *testing.T) {
 	assert.Contains(t, got, "get_blob_attempts=2 get_blob_throttles=1 get_blob_server_errors=0 get_blob_max_attempts_per_second=2 grant_access_attempts=1 grant_access_throttles=0 grant_access_server_errors=1 get_blob_fetches=0 get_blob_distinct_blocks=0")
 }
 
-// TestAzureAPIStats_readKindsThroughWalker walks the test disks through
-// azurediskfile, as an Azure scan does.
 func TestAzureAPIStats_readKindsThroughWalker(t *testing.T) {
 	for _, fsType := range []string{"ext4", "xfs"} {
 		t.Run(fsType, func(t *testing.T) {
