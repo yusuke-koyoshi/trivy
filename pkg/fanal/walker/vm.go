@@ -31,6 +31,7 @@ type VM struct {
 	logger    *log.Logger
 	skipFiles []string
 	skipDirs  []string
+	reads     *filesystem.ReadTracker
 	analyzeFn WalkFunc
 }
 
@@ -43,6 +44,7 @@ func NewVM() *VM {
 func (w *VM) Walk(vreader *io.SectionReader, root string, opt Option, fn WalkFunc) error {
 	w.skipFiles = opt.SkipFiles
 	w.skipDirs = append(opt.SkipDirs, defaultSkipDirs...)
+	w.reads = opt.Reads
 
 	// This function will be called on each file.
 	w.analyzeFn = fn
@@ -95,6 +97,7 @@ func (w *VM) diskWalk(root string, partition types.Partition) error {
 		return xerrors.Errorf("filesystem error: %w", err)
 	}
 	defer clean()
+	fsys = w.reads.Wrap(fsys)
 
 	err = fs.WalkDir(fsys, root, func(path string, d fs.DirEntry, err error) error {
 		// Walk filesystem
