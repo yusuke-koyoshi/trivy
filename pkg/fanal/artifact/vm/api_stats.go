@@ -34,33 +34,26 @@ type apiStats struct {
 	perSec    map[int64]int64
 	maxPerSec int64
 
-	// fetches excludes retries, so fetches minus distinct blocks is the number
-	// of blocks read again. Prefetched blocks are included.
+	// fetches excludes the SDK retries, but includes prefetches and the
+	// fetches the readers repeat after a broken body: go-ebs-file fetches the
+	// block again and azblob resumes the range. fetches minus distinct blocks,
+	// and the refetches, are the blocks read again for any of these reasons.
 	fetches int64
 	blocks  blockSet
 
 	// reads tells what the filesystem was reading at each fetch. Without it,
 	// the fetches are not broken down.
 	reads         readKinds
-	kindFetches   [readKindCount]int64
-	kindRefetches [readKindCount]int64
+	kindFetches   map[filesystem.ReadKind]int64
+	kindRefetches map[filesystem.ReadKind]int64
 }
 
 type readKinds interface {
 	Kind() filesystem.ReadKind
 }
 
-const readKindCount = 4
-
-var readKindNames = [readKindCount]string{
-	filesystem.ReadMetadata: "metadata",
-	filesystem.ReadBody:     "body",
-	filesystem.ReadMixed:    "mixed",
-	filesystem.ReadOther:    "other",
-}
-
 // readKindOrder is the order of the keys in the summary.
-var readKindOrder = [readKindCount]filesystem.ReadKind{
+var readKindOrder = []filesystem.ReadKind{
 	filesystem.ReadMetadata, filesystem.ReadBody, filesystem.ReadMixed, filesystem.ReadOther,
 }
 
@@ -73,13 +66,15 @@ func (s *apiStats) trackReads(reads *filesystem.ReadTracker) {
 
 func newAPIStats(logger *log.Logger, service, rateOp string) *apiStats {
 	return &apiStats{
-		logger:       logger,
-		service:      service,
-		rateOp:       rateOp,
-		attempts:     make(map[string]int64),
-		throttles:    make(map[string]int64),
-		serverErrors: make(map[string]int64),
-		perSec:       make(map[int64]int64),
+		logger:        logger,
+		service:       service,
+		rateOp:        rateOp,
+		attempts:      make(map[string]int64),
+		throttles:     make(map[string]int64),
+		serverErrors:  make(map[string]int64),
+		perSec:        make(map[int64]int64),
+		kindFetches:   make(map[filesystem.ReadKind]int64),
+		kindRefetches: make(map[filesystem.ReadKind]int64),
 	}
 }
 
@@ -149,10 +144,10 @@ func (s *apiStats) logSummary() {
 		)
 		if s.reads != nil {
 			for _, kind := range readKindOrder {
-				attrs = append(attrs, log.Int64(key+"_"+readKindNames[kind]+"_fetches", s.kindFetches[kind]))
+				attrs = append(attrs, log.Int64(key+"_"+kind.String()+"_fetches", s.kindFetches[kind]))
 			}
 			for _, kind := range readKindOrder {
-				attrs = append(attrs, log.Int64(key+"_"+readKindNames[kind]+"_refetches", s.kindRefetches[kind]))
+				attrs = append(attrs, log.Int64(key+"_"+kind.String()+"_refetches", s.kindRefetches[kind]))
 			}
 		}
 	}

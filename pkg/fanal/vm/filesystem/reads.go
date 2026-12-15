@@ -23,6 +23,19 @@ const (
 	ReadMixed
 )
 
+func (k ReadKind) String() string {
+	switch k {
+	case ReadMetadata:
+		return "metadata"
+	case ReadBody:
+		return "body"
+	case ReadMixed:
+		return "mixed"
+	default:
+		return "other"
+	}
+}
+
 // ReadTracker tells which filesystem operations are in progress, so that a
 // read of the disk below can be put down to one. Its methods are safe for
 // concurrent use, and a nil ReadTracker tracks nothing.

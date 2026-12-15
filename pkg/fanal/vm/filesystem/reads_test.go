@@ -17,7 +17,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// diskSize is the size in testdata/generate.sh.
+// diskSize is the size generate.sh gives the images, which the filesystems
+// span, so the readers must not end before it.
 const diskSize = 8 << 30
 
 func TestReadTracker_Kind(t *testing.T) {
@@ -95,7 +96,7 @@ func TestReadTracker_disk(t *testing.T) {
 			disk := loadDisk(t, fsType)
 
 			tracker := NewReadTracker()
-			recorder := &kindRecorder{r: disk, tracker: tracker, phase: ReadOther}
+			recorder := &kindRecorder{r: disk, tracker: tracker, phase: ReadOther, counts: make(map[ReadKind]int)}
 			fsys, clean, err := New(*io.NewSectionReader(recorder, 0, diskSize))
 			require.NoError(t, err)
 			defer clean()
@@ -256,7 +257,7 @@ type kindRecorder struct {
 	r          io.ReaderAt
 	tracker    *ReadTracker
 	phase      ReadKind
-	counts     [4]int
+	counts     map[ReadKind]int
 	mismatches []string
 }
 
@@ -264,7 +265,7 @@ func (r *kindRecorder) ReadAt(p []byte, off int64) (int, error) {
 	kind := r.tracker.Kind()
 	r.counts[kind]++
 	if kind != r.phase {
-		r.mismatches = append(r.mismatches, fmt.Sprintf("kind %d at %d in phase %d", kind, off, r.phase))
+		r.mismatches = append(r.mismatches, fmt.Sprintf("%s at %d while reading %s", kind, off, r.phase))
 	}
 	return r.r.ReadAt(p, off)
 }
