@@ -17,6 +17,7 @@ import (
 	"github.com/aquasecurity/trivy/pkg/cache"
 	"github.com/aquasecurity/trivy/pkg/fanal/artifact"
 	"github.com/aquasecurity/trivy/pkg/fanal/types"
+	"github.com/aquasecurity/trivy/pkg/fanal/vm/filesystem"
 	"github.com/aquasecurity/trivy/pkg/log"
 )
 
@@ -35,6 +36,7 @@ type Azure struct {
 	cred       azcore.TokenCredential
 	options    snapshot.Options
 	stats      *azureAPIStats
+	reads      *filesystem.ReadTracker
 }
 
 func newAzure(resourceID string, vm Storage, sasDuration time.Duration) (*Azure, error) {
@@ -50,6 +52,8 @@ func newAzure(resourceID string, vm Storage, sasDuration time.Duration) (*Azure,
 		MaxConcurrentBlocks: maxConcurrentAzureBlocks,
 	}
 	stats := newAzureAPIStats(logger, open.BlockSize)
+	reads := filesystem.NewReadTracker()
+	stats.trackReads(reads)
 	return &Azure{
 		Storage:    vm,
 		logger:     logger,
@@ -61,6 +65,7 @@ func newAzure(resourceID string, vm Storage, sasDuration time.Duration) (*Azure,
 			PerRetryPolicies: []policy.Policy{stats},
 		},
 		stats: stats,
+		reads: reads,
 	}, nil
 }
 
@@ -128,7 +133,7 @@ func (a *Azure) Inspect(ctx context.Context) (artifact.Reference, error) {
 	a.logger.Debug("Snapshot described", log.Int("logical_sector_size", info.LogicalSectorSize))
 
 	// Detection from the partition table misses MBR disks with 4096-byte sectors.
-	blobInfo, err := a.analyze(ctx, sr, info.LogicalSectorSize)
+	blobInfo, err := a.analyze(ctx, sr, info.LogicalSectorSize, a.reads)
 	if err != nil {
 		return artifact.Reference{}, xerrors.Errorf("inspection error: %w", err)
 	}

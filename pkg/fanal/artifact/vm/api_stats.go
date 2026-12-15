@@ -7,6 +7,7 @@ import (
 
 	"github.com/samber/lo"
 
+	"github.com/aquasecurity/trivy/pkg/fanal/vm/filesystem"
 	"github.com/aquasecurity/trivy/pkg/log"
 )
 
@@ -37,6 +38,37 @@ type apiStats struct {
 	// of blocks read again. Prefetched blocks are included.
 	fetches int64
 	blocks  blockSet
+
+	// reads tells what the filesystem was reading at each fetch. Without it,
+	// the fetches are not broken down.
+	reads         readKinds
+	kindFetches   [readKindCount]int64
+	kindRefetches [readKindCount]int64
+}
+
+type readKinds interface {
+	Kind() filesystem.ReadKind
+}
+
+const readKindCount = 4
+
+var readKindNames = [readKindCount]string{
+	filesystem.ReadMetadata: "metadata",
+	filesystem.ReadBody:     "body",
+	filesystem.ReadMixed:    "mixed",
+	filesystem.ReadOther:    "other",
+}
+
+// readKindOrder is the order of the keys in the summary.
+var readKindOrder = [readKindCount]filesystem.ReadKind{
+	filesystem.ReadMetadata, filesystem.ReadBody, filesystem.ReadMixed, filesystem.ReadOther,
+}
+
+// trackReads breaks the fetches down by reads, which may be nil.
+func (s *apiStats) trackReads(reads *filesystem.ReadTracker) {
+	if reads != nil {
+		s.reads = reads
+	}
 }
 
 func newAPIStats(logger *log.Logger, service, rateOp string) *apiStats {
@@ -115,15 +147,31 @@ func (s *apiStats) logSummary() {
 			log.Int64(key+"_fetches", s.fetches),
 			log.Int64(key+"_distinct_blocks", s.blocks.n),
 		)
+		if s.reads != nil {
+			for _, kind := range readKindOrder {
+				attrs = append(attrs, log.Int64(key+"_"+readKindNames[kind]+"_fetches", s.kindFetches[kind]))
+			}
+			for _, kind := range readKindOrder {
+				attrs = append(attrs, log.Int64(key+"_"+readKindNames[kind]+"_refetches", s.kindRefetches[kind]))
+			}
+		}
 	}
 	s.logger.Info(s.service+" API usage", attrs...)
 }
 
 func (s *apiStats) recordFetch(block int64) {
+	kind := filesystem.ReadOther
+	if s.reads != nil {
+		kind = s.reads.Kind()
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.fetches++
-	s.blocks.add(block)
+	s.kindFetches[kind]++
+	if !s.blocks.add(block) {
+		s.kindRefetches[kind]++
+	}
 }
 
 // blockSet is a bitmap, which takes 256 KiB for the 2 Mi blocks of a 1 TiB
@@ -133,16 +181,20 @@ type blockSet struct {
 	n     int64
 }
 
-func (b *blockSet) add(block int64) {
+// add reports whether block is new. A negative block is not added and is
+// reported as new, so that it is not taken for a refetch.
+func (b *blockSet) add(block int64) bool {
 	if block < 0 {
-		return
+		return true
 	}
 	w, bit := block/64, uint64(1)<<(block%64)
 	if w >= int64(len(b.words)) {
 		b.words = append(b.words, make([]uint64, w+1-int64(len(b.words)))...)
 	}
-	if b.words[w]&bit == 0 {
-		b.words[w] |= bit
-		b.n++
+	if b.words[w]&bit != 0 {
+		return false
 	}
+	b.words[w] |= bit
+	b.n++
+	return true
 }

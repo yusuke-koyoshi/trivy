@@ -16,6 +16,7 @@ import (
 	"github.com/aquasecurity/trivy/pkg/fanal/artifact"
 	"github.com/aquasecurity/trivy/pkg/fanal/handler"
 	"github.com/aquasecurity/trivy/pkg/fanal/types"
+	"github.com/aquasecurity/trivy/pkg/fanal/vm/filesystem"
 	"github.com/aquasecurity/trivy/pkg/fanal/walker"
 	"github.com/aquasecurity/trivy/pkg/semaphore"
 )
@@ -93,12 +94,13 @@ type Storage struct {
 }
 
 func (a *Storage) Analyze(ctx context.Context, r *io.SectionReader) (types.BlobInfo, error) {
-	return a.analyze(ctx, r, 0)
+	return a.analyze(ctx, r, 0, nil)
 }
 
-// analyze takes the sector size apart from artifact.Option, which holds the
-// user's settings, because the size is a fact of each disk.
-func (a *Storage) analyze(ctx context.Context, r *io.SectionReader, sectorSize int) (types.BlobInfo, error) {
+// analyze takes the sector size and the read tracker apart from
+// artifact.Option, which holds the user's settings, because they belong to
+// each disk.
+func (a *Storage) analyze(ctx context.Context, r *io.SectionReader, sectorSize int, reads *filesystem.ReadTracker) (types.BlobInfo, error) {
 	// `errgroup` cancels the context after Wait returns, so it can’t be use later.
 	// We need a separate context specifically for Analyze.
 	eg, egCtx := errgroup.WithContext(ctx)
@@ -124,6 +126,7 @@ func (a *Storage) analyze(ctx context.Context, r *io.SectionReader, sectorSize i
 
 	walkerOpt := a.artifactOption.WalkerOption
 	walkerOpt.SectorSize = sectorSize
+	walkerOpt.Reads = reads
 
 	// TODO: Always walk from the root directory. Consider whether there is a need to be able to set optional
 	walkErr := a.walker.Walk(r, "/", walkerOpt, func(filePath string, info os.FileInfo, opener analyzer.Opener) error {
