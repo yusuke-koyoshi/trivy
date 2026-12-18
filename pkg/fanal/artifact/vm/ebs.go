@@ -36,9 +36,16 @@ type EBS struct {
 	ebs        ebsfile.EBSAPI
 	stats      *ebsAPIStats
 	reads      *filesystem.ReadTracker
+
+	diskCacheSize int64
 }
 
 func newEBS(snapshotID string, vm Storage, region, endpoint string) (*EBS, error) {
+	diskCacheSize, err := ebsDiskCacheSizeFromEnv()
+	if err != nil {
+		return nil, err
+	}
+
 	logger := log.WithPrefix("ebs")
 	stats := newEBSAPIStats(logger)
 	reads := filesystem.NewReadTracker()
@@ -52,12 +59,13 @@ func newEBS(snapshotID string, vm Storage, region, endpoint string) (*EBS, error
 	}
 
 	return &EBS{
-		Storage:    vm,
-		logger:     logger,
-		snapshotID: snapshotID,
-		ebs:        ebs,
-		stats:      stats,
-		reads:      reads,
+		Storage:       vm,
+		logger:        logger,
+		snapshotID:    snapshotID,
+		ebs:           ebs,
+		stats:         stats,
+		reads:         reads,
+		diskCacheSize: diskCacheSize,
 	}, nil
 }
 
@@ -66,10 +74,11 @@ func (a *EBS) Inspect(ctx context.Context) (artifact.Reference, error) {
 	// reports the ListSnapshotBlocks calls.
 	defer a.stats.logSummary()
 
-	sr, err := a.openEBS(ctx)
+	sr, closeCache, err := a.openEBS(ctx)
 	if err != nil {
 		return artifact.Reference{}, xerrors.Errorf("EBS open error: %w", err)
 	}
+	defer closeCache()
 
 	cacheKey, err := a.calcCacheKey(a.snapshotID)
 	if err != nil {
@@ -102,19 +111,38 @@ func (a *EBS) Inspect(ctx context.Context) (artifact.Reference, error) {
 	}, nil
 }
 
-func (a *EBS) openEBS(ctx context.Context) (*io.SectionReader, error) {
-	c, err := lru.New[string, []byte](storageEBSCacheSize)
+func (a *EBS) openEBS(ctx context.Context) (*io.SectionReader, func(), error) {
+	c, closeCache, err := a.newCache()
 	if err != nil {
-		return nil, xerrors.Errorf("lru cache error: %w", err)
+		return nil, nil, err
 	}
 
 	r, err := ebsfile.OpenWithOptions(a.snapshotID, ctx, c, a.ebs, ebsfile.OpenOptions{
 		MaxConcurrentBlocks: maxConcurrentEBSBlocks,
 	})
 	if err != nil {
-		return nil, xerrors.Errorf("EBS error: %w", err)
+		closeCache()
+		return nil, nil, xerrors.Errorf("EBS error: %w", err)
 	}
-	return r, nil
+	return r, closeCache, nil
+}
+
+func (a *EBS) newCache() (ebsfile.Cache[string, []byte], func(), error) {
+	if a.diskCacheSize > 0 && diskCacheSupported {
+		c, err := newEBSDiskCache(storageEBSCacheSize, a.diskCacheSize, a.logger)
+		if err != nil {
+			return nil, nil, xerrors.Errorf("EBS disk cache error: %w", err)
+		}
+		return c, c.Close, nil
+	}
+	if a.diskCacheSize > 0 {
+		a.logger.Warn("The EBS disk cache is not supported on this platform, and the blocks are cached in memory only")
+	}
+	c, err := lru.New[string, []byte](storageEBSCacheSize)
+	if err != nil {
+		return nil, nil, xerrors.Errorf("lru cache error: %w", err)
+	}
+	return c, func() {}, nil
 }
 
 func (a *EBS) Clean(_ artifact.Reference) error {
